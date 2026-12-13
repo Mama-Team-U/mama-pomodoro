@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Mamá Cozy Pomodoro</title>
+<meta name="claude:search" content="A pastel Pomodoro focus timer with house-shaped start, pause and reset buttons. Set focus and break lengths, pick a background color, and count today's finished focus sessions. 귀여운 포모도로 타이머, 뽀모도로, 집중 타이머.">
+<link href="https://fonts.googleapis.com/css2?family=Jua&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light;--ink:#805D5A;--peach:#FFE4DF;--mint:#C9EBDD;--lav:#DDD3F5;--pink:#FFCBD6;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+*{box-sizing:border-box}
+body{margin:0;background:#FFF1E8;color:var(--ink);font-family:Jua,"Apple SD Gothic Neo","Malgun Gothic",sans-serif;transition:background .3s}
+main{max-width:420px;margin:0 auto;padding:20px 14px;text-align:center}
+.card{background:rgba(255,255,255,.72);border-radius:36px;padding:22px 18px;box-shadow:0 14px 36px rgba(128,93,90,.16)}
+h1{font-size:1.7rem;font-weight:400;margin:0 0 14px}
+/* Jua 글꼴에는 á가 없어서, a 위에 악센트를 직접 그려요 */
+.acute{display:inline-block;position:relative;line-height:1}
+.acute::after{content:"";position:absolute;top:.04em;left:50%;margin-left:-.065em;width:.13em;height:.27em;border-radius:1em;background:currentColor;transform:rotate(40deg)}
+.timer{background:var(--peach);border-radius:30px;padding:18px}
+.time{font-size:clamp(4rem,23vw,6rem);line-height:1.15}
+.time span{display:inline-block;width:.6em}
+.time span.colon{width:.32em}
+.bar{height:14px;background:#fff;border-radius:9px;overflow:hidden;margin:8px 0 12px}
+.bar i{display:block;height:100%;background:#F59FB0;border-radius:9px;transition:width .3s}
+.dots{display:flex;gap:8px;justify-content:center;margin-bottom:4px}
+.dots b{width:12px;height:12px;border-radius:50%;background:#fff}
+.dots b.on{background:#F59FB0}
+.notice{background:var(--mint);border-radius:18px;padding:10px;margin:12px 0 0}
+.buttons{display:flex;justify-content:center;gap:28px;margin:18px 0 10px}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer}
+.house{background:none;border:0;padding:0;transition:transform .15s}
+.house:hover{transform:translateY(-4px)}
+.house:active{transform:scale(.94)}
+.house svg{display:block;width:118px;height:112px;filter:drop-shadow(0 6px 6px rgba(128,93,90,.22))}
+button:focus-visible,input:focus-visible{outline:3px solid var(--ink);outline-offset:3px;border-radius:14px}
+h2{font-size:1.05rem;font-weight:400;margin:20px 0 10px}
+.swatches{display:flex;flex-wrap:wrap;justify-content:center;gap:10px}
+.swatches button{width:40px;height:40px;border-radius:50%;border:3px solid #fff;box-shadow:0 2px 7px rgba(128,93,90,.3)}
+.swatches button[aria-pressed=true]{border-color:var(--ink)}
+.row{display:flex;justify-content:space-between;align-items:center;margin:8px 0}
+.row input[type=number]{width:64px;text-align:center;border:0;border-radius:12px;background:#fff;padding:7px}
+.step{width:36px;height:36px;border:0;border-radius:50%;background:var(--lav);margin:0 4px}
+input[type=checkbox]{width:22px;height:22px;accent-color:#F59FB0}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script src="https://cdn.jsdelivr.net/npm/react@18.3.1/umd/react.production.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/react-dom@18.3.1/umd/react-dom.production.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/htm@3.1.1/dist/htm.js"></script>
+<script>
+const { useState, useEffect, useRef } = React;
+const html = htm.bind(React.createElement);
+
+/* ===== 여기를 고치면 쉽게 바꿀 수 있어요 ===== */
+const DEFAULTS = { focus: 25, short: 5, long: 15, auto: true };
+const SESSIONS_PER_SET = 4;
+const MODES = { focus: "🍅 집중 시간", short: "☕ 짧은 휴식", long: "🛌 긴 휴식" };
+const COLORS = [["크림","#FFF1E8"],["파스텔 핑크","#FFDCE5"],["민트","#DDF3E8"],
+  ["라벤더","#E9E1FA"],["베이비 블루","#DCEEFB"],["버터 옐로","#FFF2BF"]];
+/* ========================================== */
+
+const FRESH = { mode: "focus", cycle: 0, endAt: null, left: null, total: null };
+const today = () => new Date().toLocaleDateString("sv-SE");
+
+function useStored(key, initial) {
+  const [value, setValue] = useState(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(key));
+      if (saved === null) return initial;
+      return typeof initial === "object" ? { ...initial, ...saved } : saved;
+    } catch (e) { return initial; }
+  });
+  useEffect(() => {
+    try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) {}
+  }, [value]);
+  return [value, setValue];
+}
+
+/* 타이머 로직: 종료 시각(endAt)을 기준으로 계산해서 오차가 쌓이지 않아요 */
+function usePomodoro(settings, onFinish) {
+  const [t, setT] = useStored("cozy-timer", FRESH);
+  const [stats, setStats] = useStored("cozy-stats", { date: today(), count: 0 });
+  const [now, setNow] = useState(Date.now());
+
+  const total = t.total ?? settings[t.mode] * 60;
+  const left = t.endAt ? Math.max(0, Math.ceil((t.endAt - now) / 1000)) : (t.left ?? total);
+
+  function finish() {
+    let mode = "focus", cycle = t.cycle;
+    if (t.mode === "focus") {
+      cycle += 1;
+      mode = cycle >= SESSIONS_PER_SET ? "long" : "short";
+      setStats(s => ({ date: today(), count: (s.date === today() ? s.count : 0) + 1 }));
+    } else if (t.mode === "long") cycle = 0;
+    const next = settings[mode] * 60;
+    setNow(Date.now());
+    setT({ mode, cycle, left: null,
+      total: settings.auto ? next : null,
+      endAt: settings.auto ? Date.now() + next * 1000 : null });
+    onFinish(mode);
+  }
+
+  useEffect(() => {
+    if (!t.endAt) return;
+    let done = false;
+    const tick = () => {
+      if (done) return;
+      setNow(Date.now());
+      if (Date.now() >= t.endAt) { done = true; finish(); }
+    };
+    tick();
+    const id = setInterval(tick, 250);
+    return () => clearInterval(id);
+  }, [t, settings]);
+
+  return {
+    mode: t.mode, cycle: t.cycle, running: !!t.endAt, left, total,
+    count: stats.date === today() ? stats.count : 0,
+    start() { setNow(Date.now()); setT({ ...t, total, left: null, endAt: Date.now() + left * 1000 }); },
+    pause() { setT({ ...t, total, left, endAt: null }); },
+    reset() { setT({ ...t, total: null, left: null, endAt: null }); }
+  };
+}
+
+/* 집 모양 버튼: 시작·일시정지·재설정이 같은 디자인을 써요 */
+function HouseButton({ label, icon, wall, roof, onClick }) {
+  return html`
+    <button className="house" onClick=${onClick} aria-label=${label}>
+      <svg viewBox="0 0 120 114" aria-hidden="true">
+        <rect x="83" y="14" width="15" height="30" rx="5" fill=${roof} />
+        <rect x="18" y="45" width="84" height="64" rx="22" fill=${wall} />
+        <path d="M11 54 L60 14 L109 54" fill="none" stroke=${roof} strokeWidth="17" strokeLinecap="round" strokeLinejoin="round" />
+        <circle cx="60" cy="38" r="5" fill="#fff" />
+        <g fill="#805D5A">
+          ${icon === "play" && html`<path d="M52 54 L74 66 L52 78 Z" stroke="#805D5A" strokeWidth="6" strokeLinejoin="round" />`}
+          ${icon === "pause" && html`<path d="M49 54h8v24h-8z M65 54h8v24h-8z" stroke="#805D5A" strokeWidth="4" strokeLinejoin="round" />`}
+          ${icon === "reset" && html`<g><path d="M49 66a12 12 0 1 0 5-10" fill="none" stroke="#805D5A" strokeWidth="6" strokeLinecap="round" /><path d="M48 49v13h13z" /></g>`}
+          <text x="60" y="100" textAnchor="middle" fontSize="15">${label}</text>
+        </g>
+      </svg>
+    </button>`;
+}
+
+function TimerDisplay({ mode, left, total, cycle }) {
+  const text = String(Math.floor(left / 60)).padStart(2, "0") + ":" + String(left % 60).padStart(2, "0");
+  const round = mode === "focus" ? cycle + 1 : cycle;
+  const percent = Math.min(100, Math.max(0, (1 - left / total) * 100));
+  return html`
+    <section className="timer">
+      <div>${MODES[mode]}</div>
+      <div className="time" role="timer" aria-label=${text}>
+        ${[...text].map((c, i) => html`<span key=${i} className=${c === ":" ? "colon" : ""}>${c}</span>`)}
+      </div>
+      <div className="bar" role="progressbar" aria-valuenow=${Math.round(percent)} aria-valuemin="0" aria-valuemax="100">
+        <i style=${{ width: percent + "%" }}></i>
+      </div>
+      <div className="dots" aria-hidden="true">
+        ${Array.from({ length: SESSIONS_PER_SET }, (_, i) => html`<b key=${i} className=${i < cycle ? "on" : ""}></b>`)}
+      </div>
+      <div>${round} / ${SESSIONS_PER_SET} 회차 (${Math.round(percent)}% 진행)</div>
+    </section>`;
+}
+
+function ColorPicker({ color, onChange }) {
+  return html`
+    <section>
+      <h2>배경색</h2>
+      <div className="swatches">
+        ${COLORS.map(([name, hex]) => html`
+          <button key=${hex} title=${name} aria-label=${name} aria-pressed=${color === hex}
+            style=${{ background: hex }} onClick=${() => onChange(hex)}></button>`)}
+        <label>직접 고르기 <input type="color" value=${color} onChange=${e => onChange(e.target.value)} /></label>
+      </div>
+    </section>`;
+}
+
+function Settings({ settings, onChange }) {
+  const set = (key, v) => {
+    const n = Math.round(Number(v));
+    onChange({ ...settings, [key]: n >= 1 ? Math.min(180, n) : DEFAULTS[key] });
+  };
+  return html`
+    <section>
+      <h2>시간 설정 (분)</h2>
+      ${[["focus","집중"],["short","짧은 휴식"],["long","긴 휴식"]].map(([key, name]) => html`
+        <div className="row" key=${key}>
+          <span>${name}</span>
+          <span>
+            <button className="step" aria-label=${name + " 1분 줄이기"} onClick=${() => set(key, Math.max(1, settings[key] - 1))}>−</button>
+            <input type="number" min="1" max="180" aria-label=${name + " 시간"} key=${settings[key]} defaultValue=${settings[key]}
+              onBlur=${e => set(key, e.target.value)} onKeyDown=${e => e.key === "Enter" && e.target.blur()} />
+            <button className="step" aria-label=${name + " 1분 늘리기"} onClick=${() => set(key, settings[key] + 1)}>+</button>
+          </span>
+        </div>`)}
+      <label className="row">
+        <span>다음 타이머 자동 시작</span>
+        <input type="checkbox" checked=${settings.auto} onChange=${e => onChange({ ...settings, auto: e.target.checked })} />
+      </label>
+      <small>진행 중이거나 일시정지한 타이머에는 재설정 후 적용돼요.</small>
+    </section>`;
+}
+
+function App() {
+  const [settings, setSettings] = useStored("cozy-settings", DEFAULTS);
+  const [color, setColor] = useStored("cozy-color", "#FFF1E8");
+  const [notice, setNotice] = useState("");
+  const audio = useRef(null);
+
+  function alarm(nextMode) {
+    const message = nextMode === "focus" ? "휴식 끝! 다시 집중해 볼까요?" : "집중 완료! 잠깐 쉬어요.";
+    setNotice(message);
+    try {
+      const ctx = audio.current;
+      [660, 880, 1046, 880, 1046].forEach((freq, i) => {
+        const osc = ctx.createOscillator(), gain = ctx.createGain();
+        const at = ctx.currentTime + i * 0.25;
+        osc.frequency.value = freq;
+        gain.gain.setValueAtTime(0.25, at);
+        gain.gain.exponentialRampToValueAtTime(0.001, at + 0.22);
+        osc.connect(gain).connect(ctx.destination);
+        osc.start(at); osc.stop(at + 0.23);
+      });
+    } catch (e) {}
+    try { if (Notification.permission === "granted") new Notification("Mamá Cozy Pomodoro", { body: message }); } catch (e) {}
+  }
+
+  const timer = usePomodoro(settings, alarm);
+
+  function toggle() {
+    setNotice("");
+    if (timer.running) return timer.pause();
+    try {
+      audio.current = audio.current || new (window.AudioContext || window.webkitAudioContext)();
+      audio.current.resume();
+    } catch (e) {}
+    try { if (Notification.permission === "default") Notification.requestPermission(); } catch (e) {}
+    timer.start();
+  }
+
+  useEffect(() => { document.body.style.background = color; }, [color]);
+  useEffect(() => {
+    const m = Math.floor(timer.left / 60), s = String(timer.left % 60).padStart(2, "0");
+    document.title = timer.running ? m + ":" + s + " " + MODES[timer.mode] : "Mamá Cozy Pomodoro";
+  }, [timer.left, timer.running, timer.mode]);
+
+  return html`
+    <main><div className="card">
+      <h1 aria-label="Mamá Cozy Pomodoro">Mam<span className="acute">a</span> Cozy Pomodoro</h1>
+      <${TimerDisplay} ...${timer} />
+      <div role="status">${notice && html`<div className="notice">🔔 ${notice}</div>`}</div>
+      <div className="buttons">
+        <${HouseButton} label=${timer.running ? "일시정지" : "시작"} icon=${timer.running ? "pause" : "play"}
+          wall=${timer.running ? "#DDD3F5" : "#C9EBDD"} roof="#F59FB0" onClick=${toggle} />
+        <${HouseButton} label="재설정" icon="reset" wall="#FFCBD6" roof="#B7A5E6"
+          onClick=${() => { setNotice(""); timer.reset(); }} />
+      </div>
+      <div>오늘의 집중 완료 ${timer.count}회 🌷</div>
+      <${ColorPicker} color=${color} onChange=${setColor} />
+      <${Settings} settings=${settings} onChange=${setSettings} />
+    </div></main>`;
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(html`<${App} />`);
+</script>
+</body>
+</html>
